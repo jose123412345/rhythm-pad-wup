@@ -4,7 +4,7 @@
    "name": "rhythm_pad",
    "title": "Rhythm Pad",
    "author": "jose123412345",
-   "version": "1.1.0",
+   "version": "1.2.0",
    "category": "tool",
    "license": "GPL-3.0-or-later",
    "description": "Temporizador, cronometro y metronomo en una sola pantalla",
@@ -13,9 +13,9 @@
    "url": "https://github.com/jose123412345/rhythm-pad-wup",
    "screens": 0,
    "app_dls": 0,
-   "md5": "a03f93994a5fa782aaeacfa8bf051ef4",
-   "filesize": 71,
-   "extracted": 71,
+   "md5": "4c34750b1869d3c59022207892fd787b",
+   "filesize": 78,
+   "extracted": 78,
    "binary": "apps/rhythm_pad/rhythm_pad.wup",
    "updated": "30/12/2026"
   }
