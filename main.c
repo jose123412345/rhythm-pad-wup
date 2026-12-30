@@ -5,30 +5,32 @@
 #include <stdint.h>
 WUP_APP("Rhythm Pad");
 typedef enum { TM_MINUS, TM_PLUS, TS_MINUS, TS_PLUS, T_START, T_RESET,
-    M_MINUS, M_PLUS, M_METER, M_TAP, M_START, M_MUTE } Action;
+    M_MINUS, M_PLUS, M_METER, M_TAP, M_START, M_MUTE, S_START, S_RESET } Action;
 typedef struct { int x,y,w,h; Action id; } Button;
 static const Button buttons[] = {
-    {35,268,86,48,TM_MINUS},{132,268,86,48,TM_PLUS},
-    {230,268,84,48,TS_MINUS},{325,268,83,48,TS_PLUS},
-    {35,334,240,64,T_START},{286,334,122,64,T_RESET},
+    {35,186,86,39,TM_MINUS},{132,186,86,39,TM_PLUS},
+    {230,186,84,39,TS_MINUS},{325,186,83,39,TS_PLUS},
+    {35,232,240,40,T_START},{286,232,122,40,T_RESET},
     {458,268,108,48,M_MINUS},{577,268,108,48,M_PLUS},
     {696,268,122,48,M_METER},{458,334,112,64,M_TAP},
-    {581,334,151,64,M_START},{743,334,75,64,M_MUTE}
+    {581,334,151,64,M_START},{743,334,75,64,M_MUTE},
+    {35,359,240,44,S_START},{286,359,122,44,S_RESET}
 };
 static const px_t bg=RGB(9,15,28), panel=RGB(19,29,47), white=RGB(235,243,250),
     dim=RGB(149,169,193), turquoise=RGB(48,221,183), orange=RGB(255,178,75),
     button=RGB(42,56,79), alert=RGB(255,107,117);
 static Timer timer = {.preset=300,.remaining=300*SECOND};
+static Stopwatch stopwatch;
 static Metro metro = {.bpm=120,.meter=4,.beat=-1};
 static int muted, focus=0, sound_ok;
 static uint64_t last_tap, tap_sum, light_until, alarm_end, next_alarm;
 static int taps;
 static int16_t pcm[2*1920];
 
-static void tone_click(int accent, int alarm) {
+static void tone_click(int alarm) {
     if (!sound_ok || (muted && !alarm)) return;
-    const int frames=alarm?1920:960, period=alarm?48:(accent?32:48);
-    const int volume=alarm?10000:accent?8500:5200;
+    const int frames=alarm?1920:960, period=alarm?48:32;
+    const int volume=alarm?10000:8500;
     // Short, independently generated click. Envelope avoids discontinuities.
     for (int i=0;i<frames;i++) {
         int p=i%period;
@@ -47,7 +49,7 @@ static void tap(uint64_t now) {
     last_tap=now;
 }
 static void apply(Action a,uint64_t now) {
-    if (a<=T_RESET) focus=0; else focus=1;
+    if (a<=T_RESET) focus=0; else if(a<=M_MUTE) focus=1; else focus=2;
     switch(a) {
         case TM_MINUS: timer_adjust(&timer,-60); break;
         case TM_PLUS: timer_adjust(&timer,60); break;
@@ -61,6 +63,8 @@ static void apply(Action a,uint64_t now) {
         case M_TAP: tap(now); break;
         case M_START: metro_toggle(&metro,now); light_until=0; break;
         case M_MUTE: muted=!muted; break;
+        case S_START: stopwatch_toggle(&stopwatch,now); break;
+        case S_RESET: stopwatch_reset(&stopwatch); break;
     }
 }
 static void text(const font_t *f,int cx,int y,const char *s,px_t c){gfx_text_c(f,cx,y,s,c);}
@@ -74,20 +78,29 @@ static void draw(uint64_t now) {
     gfx_fill(0,0,GFX_W,GFX_H,bg);
     gfx_text(&font_title,24,44,"RHYTHM PAD",white);
     gfx_text(&font_small,662,40,"Wii U GamePad",dim);
-    box(18,65,404,351,22,panel); box(440,65,396,351,22,panel);
-    gfx_rrect_outline(focus?440:18,65,focus?396:404,351,22,2,focus?orange:turquoise);
-    gfx_text(&font_label,35,102,"TEMPORIZADOR",turquoise);
+    box(18,65,404,214,18,panel); box(18,287,404,129,18,panel);
+    box(440,65,396,351,22,panel);
+    if(focus==1)gfx_rrect_outline(440,65,396,351,22,2,orange);
+    else if(focus==2)gfx_rrect_outline(18,287,404,129,18,2,turquoise);
+    else gfx_rrect_outline(18,65,404,214,18,2,turquoise);
+    gfx_text(&font_label,35,96,"TEMPORIZADOR",turquoise);
     gfx_text(&font_label,458,102,"METRONOMO",orange);
     int sec=(int)((timer.remaining+SECOND-1)/SECOND);
     snprintf(buf,sizeof(buf),"%02d:%02d",sec/60,sec%60);
-    text(&font_big,220,174,buf,timer.expired?alert:white);
-    text(&font_small,220,203,timer.expired?"TIEMPO TERMINADO":timer.running?"EN MARCHA":"LISTO / PAUSA",dim);
-    box(35,222,373,13,6,button);
+    text(&font_big,220,143,buf,timer.expired?alert:white);
+    text(&font_small,220,165,timer.expired?"TIEMPO TERMINADO":timer.running?"EN MARCHA":"LISTO / PAUSA",dim);
+    box(35,174,373,7,3,button);
     uint64_t total=(uint64_t)timer.preset*SECOND;
     int fill=total?(int)(timer.remaining*373/total):0;
     if(fill>373)fill=373;
-    if(fill>0)box(35,222,fill,13,6,turquoise);
-    text(&font_small,128,255,"MINUTOS",dim); text(&font_small,318,255,"SEGUNDOS",dim);
+    if(fill>0)box(35,174,fill,7,3,turquoise);
+    gfx_text(&font_label,35,313,"CRONOMETRO",turquoise);
+    text(&font_small,354,311,stopwatch.running?"EN MARCHA":"PAUSA",dim);
+    uint64_t elapsed=stopwatch_elapsed(&stopwatch,now);
+    unsigned secs=(unsigned)((elapsed/SECOND)%36000000ULL);
+    unsigned tenth=(unsigned)((elapsed/100000ULL)%10);
+    snprintf(buf,sizeof(buf),"%02u:%02u:%02u.%u",secs/3600,(secs/60)%60,secs%60,tenth);
+    text(&font_title,220,349,buf,white);
     snprintf(buf,sizeof(buf),"%d BPM",metro.bpm);
     text(&font_big,638,174,buf,white);
     int width=metro.meter*31, start=638-width/2+15;
@@ -99,16 +112,16 @@ static void draw(uint64_t now) {
     text(&font_small,638,255,metro.playing?"EN MARCHA":"LISTO / PAUSA",dim);
     snprintf(meter,sizeof(meter),"%d / 4",metro.meter);
     const char *labels[]={"-1 min","+1 min","-15 s","+15 s",timer.running?"PAUSAR":"INICIAR","RESET",
-        "- BPM","+ BPM",meter,"TAP",metro.playing?"PARAR":"INICIAR",muted?"MUDO":"SON"};
+        "- BPM","+ BPM",meter,"TAP",metro.playing?"PARAR":"INICIAR",muted?"MUDO":"SON",stopwatch.running?"PAUSAR":"INICIAR","RESET"};
     for(unsigned i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++){
         px_t col=button,ink=white;
-        if(buttons[i].id==T_START){col=turquoise;ink=bg;}
+        if(buttons[i].id==T_START||buttons[i].id==S_START){col=turquoise;ink=bg;}
         if(buttons[i].id==M_START){col=orange;ink=bg;}
         if((timer.running && i<4))ink=dim;
         draw_button(&buttons[i],labels[i],col,ink);
     }
-    text(&font_small,427,441,focus?"<- / -> Seccion  |  Arriba/abajo BPM  |  A Iniciar/parar  |  X Tap  |  Y Silencio":"<- / -> Seccion  |  Arriba/abajo min  |  A Iniciar/pausa  |  X Reset",dim);
-    text(&font_small,427,466,sound_ok?"B Salir  |  Pantalla tactil  |  Temporizador y metronomo independientes":"B Salir  |  Audio no disponible: indicador visual activo",dim);
+    text(&font_small,427,441,focus==1?"<- / -> Seccion  |  Arriba/abajo BPM  |  A Iniciar/parar  |  X Tap  |  Y Silencio":focus==2?"<- / -> Seccion  |  A Iniciar/pausa cronometro  |  X Reset":"<- / -> Seccion  |  Arriba/abajo min  |  A Iniciar/pausa  |  X Reset",dim);
+    text(&font_small,427,466,sound_ok?"B Salir  |  Tres herramientas independientes  |  Pulsa izquierda otra vez para cronometro":"B Salir  |  Audio no disponible: indicador visual activo",dim);
     gfx_present_all();
 }
 int main(void) {
@@ -124,15 +137,17 @@ int main(void) {
         prev=held;
         if(press & WUP_B)break;
         int dirty=0;
-        if(press & WUP_LEFT){focus=0;dirty=1;}
+        if(press & WUP_LEFT){focus=focus==0?2:0;dirty=1;}
         if(press & WUP_RIGHT){focus=1;dirty=1;}
-        if(press & WUP_A){apply(focus?M_START:T_START,now);dirty=1;}
-        if(press & WUP_X){apply(focus?M_TAP:T_RESET,now);dirty=1;}
-        if(press & WUP_Y){apply(focus?M_MUTE:T_RESET,now);dirty=1;}
-        if(press & WUP_UP){apply(focus?M_PLUS:TM_PLUS,now);dirty=1;}
-        if(press & WUP_DOWN){apply(focus?M_MINUS:TM_MINUS,now);dirty=1;}
-        if(press & WUP_L){apply(focus?M_MINUS:TS_MINUS,now);dirty=1;}
-        if(press & WUP_R){apply(focus?M_PLUS:TS_PLUS,now);dirty=1;}
+        if(press & WUP_A){apply(focus==1?M_START:focus==2?S_START:T_START,now);dirty=1;}
+        if(press & WUP_X){apply(focus==1?M_TAP:focus==2?S_RESET:T_RESET,now);dirty=1;}
+        if(press & WUP_Y){apply(focus==1?M_MUTE:focus==2?S_RESET:T_RESET,now);dirty=1;}
+        if(focus!=2){
+            if(press & WUP_UP){apply(focus==1?M_PLUS:TM_PLUS,now);dirty=1;}
+            if(press & WUP_DOWN){apply(focus==1?M_MINUS:TM_MINUS,now);dirty=1;}
+            if(press & WUP_L){apply(focus==1?M_MINUS:TS_MINUS,now);dirty=1;}
+            if(press & WUP_R){apply(focus==1?M_PLUS:TS_PLUS,now);dirty=1;}
+        }
         int touching=wup_touch(&tx,&ty);
         if(touching&&!touch_prev) {
             for(unsigned i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++){
@@ -146,8 +161,8 @@ int main(void) {
         if(timer_tick(&timer,now)){alarm_end=now+3*SECOND; next_alarm=now; dirty=1;}
         int beat=metro_tick(&metro,now);
         int alarm=alarm_end && now<alarm_end && now>=next_alarm;
-        if(alarm){tone_click(0,1);next_alarm=now+300000;}
-        if(beat>=0){light_until=now+100000; if(!alarm)tone_click(beat==0,0); dirty=1;}
+        if(alarm){tone_click(1);next_alarm=now+300000;}
+        if(beat>=0){light_until=now+100000; if(!alarm)tone_click(0); dirty=1;}
         if(alarm_end && now>=alarm_end)alarm_end=0;
         if(dirty||now>=next_draw){draw(now);next_draw=now+100000;}
         wup_sleep(4);

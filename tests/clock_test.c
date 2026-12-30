@@ -22,5 +22,15 @@ int main(void){
     metro_bpm(&m,500,700); assert(m.bpm==300); assert(metro_tick(&m,700)==0);
     assert(metro_tick(&m,700+2*SECOND)==2);
     metro_stop(&m); assert(metro_tick(&m,1234567)==-1);
-    puts("timer, wrap, bounds, beat precision: OK");
+    Stopwatch s={0};
+    assert(stopwatch_elapsed(&s,0)==0);
+    stopwatch_toggle(&s,3*SECOND);
+    assert(stopwatch_elapsed(&s,13*SECOND)==10*SECOND);
+    stopwatch_toggle(&s,13*SECOND);
+    assert(stopwatch_elapsed(&s,20*SECOND)==10*SECOND);
+    stopwatch_toggle(&s,20*SECOND);
+    assert(stopwatch_elapsed(&s,21*SECOND)==11*SECOND);
+    stopwatch_reset(&s);
+    assert(!s.running && stopwatch_elapsed(&s,30*SECOND)==0);
+    puts("timer, stopwatch, wrap, bounds, beat precision: OK");
 }

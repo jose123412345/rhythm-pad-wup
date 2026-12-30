@@ -34,6 +34,17 @@ static inline void timer_toggle(Timer *t, uint64_t now) {
     if (!t->remaining) timer_reset(t);
     t->running = 1; t->expired = 0; t->end = now + t->remaining;
 }
+typedef struct { uint64_t elapsed, started; int running; } Stopwatch;
+static inline uint64_t stopwatch_elapsed(const Stopwatch *s, uint64_t now) {
+    return s->elapsed + (s->running ? now - s->started : 0);
+}
+static inline void stopwatch_toggle(Stopwatch *s, uint64_t now) {
+    if(s->running) { s->elapsed = stopwatch_elapsed(s,now); s->running=0; }
+    else { s->started=now; s->running=1; }
+}
+static inline void stopwatch_reset(Stopwatch *s) {
+    s->elapsed=s->started=0; s->running=0;
+}
 typedef struct { int bpm, meter, playing, beat; uint64_t origin, next_index; } Metro;
 static inline void metro_start(Metro *m, uint64_t now) {
     m->playing = 1; m->origin = now; m->next_index = 0; m->beat = -1;
