@@ -1,9 +1,12 @@
-name: Build Wii U GamePad app
+name: Build and publish Wii U GamePad app
 on:
   push:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: rhythm-pad-pages
+  cancel-in-progress: true
 jobs:
   wup:
     runs-on: ubuntu-24.04
@@ -19,10 +22,35 @@ jobs:
           python3 -m pip install --break-system-packages pillow meson ninja
       - name: SDK (pinned to v2.10.1)
         run: git clone --depth 1 --branch v2.10.1 https://github.com/ravensclawx/wup-homebrew.git "${RUNNER_TEMP}/wup-homebrew"
-      - name: Build native app
-        run: python3 "${RUNNER_TEMP}/wup-homebrew/libwup/tools/wupbuild.py" .
+      - name: Build native Homebrew Store catalogue
+        run: python3 "${RUNNER_TEMP}/wup-homebrew/menu/tools/mkrepo.py" --out "$GITHUB_WORKSPACE/store" "$GITHUB_WORKSPACE"
+      - name: Validate catalogue and extract WUP
+        run: python3 tools/verify_catalog.py store
       - uses: actions/upload-artifact@v4
         with:
           name: rhythm-pad-wup
           path: build/apps/rhythm_pad.wup
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rhythm-pad-store
+          path: store/
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: store/
+  deploy:
+    needs: wup
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish catalogue
+        uses: actions/deploy-pages@v4
+        id: deployment

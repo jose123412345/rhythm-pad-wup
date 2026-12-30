@@ -36,3 +36,12 @@ cc -std=c11 -Wall -Wextra -Werror tests/clock_test.c -o /tmp/clock-test
 La latencia y el audio reales deben validarse en un GamePad. No se incluyen firmware de Nintendo ni archivos extraídos de una consola.
 
 Licencia GPL-3.0-or-later, en consonancia con libwup.
+
+## Instalar desde Homebrew App Store
+
+1. Abre App Store en el Homebrew Menu (boton +).
+2. Pulsa Y, abre Repositories y añade la URL HTTPS:
+   https://jose123412345.github.io/rhythm-pad-wup/
+3. Actualiza el catalogo y selecciona Rhythm Pad; instala la app desde la tienda.
+
+GitHub Actions genera el catalogo con el mkrepo.py oficial de wup-homebrew: repo.json, zips/rhythm_pad.zip y packages/rhythm_pad/icon.png. La publicacion solo se completa despues de compilar y validar el paquete.
