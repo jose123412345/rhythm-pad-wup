@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wup.h"
+#include "clock.h"
+#include <stdio.h>
+#include <stdint.h>
+WUP_APP("Rhythm Pad");
+typedef enum { TM_MINUS, TM_PLUS, TS_MINUS, TS_PLUS, T_START, T_RESET,
+    M_MINUS, M_PLUS, M_METER, M_TAP, M_START, M_MUTE } Action;
+typedef struct { int x,y,w,h; Action id; } Button;
+static const Button buttons[] = {
+    {35,268,86,48,TM_MINUS},{132,268,86,48,TM_PLUS},
+    {230,268,84,48,TS_MINUS},{325,268,83,48,TS_PLUS},
+    {35,334,240,64,T_START},{286,334,122,64,T_RESET},
+    {458,268,108,48,M_MINUS},{577,268,108,48,M_PLUS},
+    {696,268,122,48,M_METER},{458,334,112,64,M_TAP},
+    {581,334,151,64,M_START},{743,334,75,64,M_MUTE}
+};
+static const px_t bg=RGB(9,15,28), panel=RGB(19,29,47), white=RGB(235,243,250),
+    dim=RGB(149,169,193), turquoise=RGB(48,221,183), orange=RGB(255,178,75),
+    button=RGB(42,56,79), alert=RGB(255,107,117);
+static Timer timer = {.preset=300,.remaining=300*SECOND};
+static Metro metro = {.bpm=120,.meter=4,.beat=-1};
+static int muted, focus=0, sound_ok;
+static uint64_t last_tap, tap_sum, light_until, alarm_end, next_alarm;
+static int taps;
+static int16_t pcm[2*1920];
+
+static void tone_click(int accent, int alarm) {
+    if (!sound_ok || (muted && !alarm)) return;
+    const int frames=alarm?1920:960, period=alarm?48:(accent?32:48);
+    const int volume=alarm?10000:accent?8500:5200;
+    // Short, independently generated click. Envelope avoids discontinuities.
+    for (int i=0;i<frames;i++) {
+        int p=i%period;
+        int tri=(p<period/2?p:period-p)*4-period;
+        int env=i<48?i*frames/48:frames-i;
+        int sample=tri*volume/period*env/frames;
+        pcm[2*i]=pcm[2*i+1]=(int16_t)sample;
+    }
+    if (wup_audio_room()>=frames) wup_audio_queue(pcm,frames);
+}
+static void tap(uint64_t now) {
+    if (taps && now-last_tap>=200000 && now-last_tap<=2000000 && taps<8) {
+        tap_sum+=now-last_tap; taps++;
+        metro_bpm(&metro,(int)((60*SECOND*(taps-1)+tap_sum/2)/tap_sum),now);
+    } else { taps=1; tap_sum=0; }
+    last_tap=now;
+}
+static void apply(Action a,uint64_t now) {
+    if (a<=T_RESET) focus=0; else focus=1;
+    switch(a) {
+        case TM_MINUS: timer_adjust(&timer,-60); break;
+        case TM_PLUS: timer_adjust(&timer,60); break;
+        case TS_MINUS: timer_adjust(&timer,-15); break;
+        case TS_PLUS: timer_adjust(&timer,15); break;
+        case T_START: alarm_end=0; timer_toggle(&timer,now); break;
+        case T_RESET: alarm_end=0; timer_reset(&timer); break;
+        case M_MINUS: metro_bpm(&metro,metro.bpm-1,now); taps=0; break;
+        case M_PLUS: metro_bpm(&metro,metro.bpm+1,now); taps=0; break;
+        case M_METER: metro.meter=metro.meter==8?1:metro.meter+1; if(metro.playing)metro_start(&metro,now); break;
+        case M_TAP: tap(now); break;
+        case M_START: metro_toggle(&metro,now); light_until=0; break;
+        case M_MUTE: muted=!muted; break;
+    }
+}
+static void text(const font_t *f,int cx,int y,const char *s,px_t c){gfx_text_c(f,cx,y,s,c);}
+static void box(int x,int y,int w,int h,int radius,px_t c){gfx_rrect(x,y,w,h,radius,c,256);}
+static void draw_button(const Button *b,const char *label,px_t c,px_t ink){
+    box(b->x,b->y,b->w,b->h,12,c);
+    text(&font_body,b->x+b->w/2,b->y+b->h/2+7,label,ink);
+}
+static void draw(uint64_t now) {
+    char buf[64],meter[16];
+    gfx_fill(0,0,GFX_W,GFX_H,bg);
+    gfx_text(&font_title,24,44,"RHYTHM PAD",white);
+    gfx_text(&font_small,662,40,"Wii U GamePad",dim);
+    box(18,65,404,351,22,panel); box(440,65,396,351,22,panel);
+    gfx_rrect_outline(focus?440:18,65,focus?396:404,351,22,2,focus?orange:turquoise);
+    gfx_text(&font_label,35,102,"TEMPORIZADOR",turquoise);
+    gfx_text(&font_label,458,102,"METRONOMO",orange);
+    int sec=(int)((timer.remaining+SECOND-1)/SECOND);
+    snprintf(buf,sizeof(buf),"%02d:%02d",sec/60,sec%60);
+    text(&font_big,220,174,buf,timer.expired?alert:white);
+    text(&font_small,220,203,timer.expired?"TIEMPO TERMINADO":timer.running?"EN MARCHA":"LISTO / PAUSA",dim);
+    box(35,222,373,13,6,button);
+    uint64_t total=(uint64_t)timer.preset*SECOND;
+    int fill=total?(int)(timer.remaining*373/total):0;
+    if(fill>373)fill=373;
+    if(fill>0)box(35,222,fill,13,6,turquoise);
+    text(&font_small,128,255,"MINUTOS",dim); text(&font_small,318,255,"SEGUNDOS",dim);
+    snprintf(buf,sizeof(buf),"%d BPM",metro.bpm);
+    text(&font_big,638,174,buf,white);
+    int width=metro.meter*31, start=638-width/2+15;
+    for(int i=0;i<metro.meter;i++) {
+        int lit=metro.playing && metro.beat==i && now<light_until;
+        gfx_circle(start+31*i,208,lit?13:9,lit?orange:button,256);
+        if(i==0 && !lit)gfx_circle(start+31*i,208,4,dim,256);
+    }
+    text(&font_small,638,255,metro.playing?"EN MARCHA":"LISTO / PAUSA",dim);
+    snprintf(meter,sizeof(meter),"%d / 4",metro.meter);
+    const char *labels[]={"-1 min","+1 min","-15 s","+15 s",timer.running?"PAUSAR":"INICIAR","RESET",
+        "- BPM","+ BPM",meter,"TAP",metro.playing?"PARAR":"INICIAR",muted?"MUDO":"SON"};
+    for(unsigned i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++){
+        px_t col=button,ink=white;
+        if(buttons[i].id==T_START){col=turquoise;ink=bg;}
+        if(buttons[i].id==M_START){col=orange;ink=bg;}
+        if((timer.running && i<4))ink=dim;
+        draw_button(&buttons[i],labels[i],col,ink);
+    }
+    text(&font_small,427,441,focus?"<- / -> Seccion  |  Arriba/abajo BPM  |  A Iniciar/parar  |  X Tap  |  Y Silencio":"<- / -> Seccion  |  Arriba/abajo min  |  A Iniciar/pausa  |  X Reset",dim);
+    text(&font_small,427,466,sound_ok?"B Salir  |  Pantalla tactil  |  Temporizador y metronomo independientes":"B Salir  |  Audio no disponible: indicador visual activo",dim);
+    gfx_present_all();
+}
+int main(void) {
+    wup_screen();
+    sound_ok=wup_audio_open()==0;
+    Clock clock={.previous=wup_us()};
+    unsigned prev=wup_buttons();
+    int touch_prev=0,tx=0,ty=0;
+    uint64_t next_draw=0;
+    for(;;) {
+        uint64_t now=clock_update(&clock,wup_us());
+        unsigned held=wup_buttons(), press=held & ~prev;
+        prev=held;
+        if(press & WUP_B)break;
+        int dirty=0;
+        if(press & WUP_LEFT){focus=0;dirty=1;}
+        if(press & WUP_RIGHT){focus=1;dirty=1;}
+        if(press & WUP_A){apply(focus?M_START:T_START,now);dirty=1;}
+        if(press & WUP_X){apply(focus?M_TAP:T_RESET,now);dirty=1;}
+        if(press & WUP_Y){apply(focus?M_MUTE:T_RESET,now);dirty=1;}
+        if(press & WUP_UP){apply(focus?M_PLUS:TM_PLUS,now);dirty=1;}
+        if(press & WUP_DOWN){apply(focus?M_MINUS:TM_MINUS,now);dirty=1;}
+        if(press & WUP_L){apply(focus?M_MINUS:TS_MINUS,now);dirty=1;}
+        if(press & WUP_R){apply(focus?M_PLUS:TS_PLUS,now);dirty=1;}
+        int touching=wup_touch(&tx,&ty);
+        if(touching&&!touch_prev) {
+            for(unsigned i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++){
+                const Button *b=&buttons[i];
+                if(tx>=b->x && tx<b->x+b->w && ty>=b->y && ty<b->y+b->h){
+                    apply(b->id,now);dirty=1;break;
+                }
+            }
+        }
+        touch_prev=touching;
+        if(timer_tick(&timer,now)){alarm_end=now+3*SECOND; next_alarm=now; dirty=1;}
+        int beat=metro_tick(&metro,now);
+        int alarm=alarm_end && now<alarm_end && now>=next_alarm;
+        if(alarm){tone_click(0,1);next_alarm=now+300000;}
+        if(beat>=0){light_until=now+100000; if(!alarm)tone_click(beat==0,0); dirty=1;}
+        if(alarm_end && now>=alarm_end)alarm_end=0;
+        if(dirty||now>=next_draw){draw(now);next_draw=now+100000;}
+        wup_sleep(4);
+    }
+    if(sound_ok)wup_audio_close();
+    return 0;
+}
