@@ -4,7 +4,7 @@ Aplicación **nativa .wup** para Wii U GamePad WUP-010 con wup-homebrew 2.10.1. 
 
 - Izquierda: temporizador independiente de 00:01 a 99:59. Ajuste de minutos y segundos, inicio, pausa, reinicio y aviso sonoro.
 - Derecha: metrónomo de 30–300 BPM, compás de 1–8 tiempos, sonido igual en todos los tiempos, indicador visual, Tap Tempo, inicio/parada y silencio. El deslizador de volumen del GamePad sigue funcionando.
-- Debajo del temporizador: cronómetro independiente con décimas, pausa y reinicio. Las tres herramientas pueden correr a la vez. La temporización utiliza el reloj monotónico; no depende del número de fotogramas dibujados.
+- Debajo del temporizador: cronómetro independiente con décimas, pausa y reinicio. Las tres herramientas pueden correr a la vez. El botón TOP 10 abre un ranking persistente de los diez tiempos más largos, ordenados de mayor a menor, con fecha y hora local de la pausa o finalización. Reanudar una sesión actualiza el mismo registro. Si el GamePad aún no sincronizó su hora, se muestra fecha no disponible. La temporización utiliza el reloj monotónico; no depende del número de fotogramas dibujados.
 
 ## Instalar en el GamePad
 

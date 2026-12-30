@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wup.h"
 #include "clock.h"
+#include "ranking.h"
+#include <time.h>
 #include <stdio.h>
 #include <stdint.h>
 WUP_APP("Rhythm Pad");
 typedef enum { TM_MINUS, TM_PLUS, TS_MINUS, TS_PLUS, T_START, T_RESET,
-    M_MINUS, M_PLUS, M_METER, M_TAP, M_START, M_MUTE, S_START, S_RESET } Action;
+    M_MINUS, M_PLUS, M_METER, M_TAP, M_START, M_MUTE, S_START, S_RESET, S_TOP } Action;
 typedef struct { int x,y,w,h; Action id; } Button;
 static const Button buttons[] = {
     {35,186,86,39,TM_MINUS},{132,186,86,39,TM_PLUS},
@@ -14,19 +16,58 @@ static const Button buttons[] = {
     {458,268,108,48,M_MINUS},{577,268,108,48,M_PLUS},
     {696,268,122,48,M_METER},{458,334,112,64,M_TAP},
     {581,334,151,64,M_START},{743,334,75,64,M_MUTE},
-    {35,359,240,44,S_START},{286,359,122,44,S_RESET}
+    {35,359,240,44,S_START},{286,359,122,44,S_RESET},
+    {300,294,108,32,S_TOP}
 };
 static const px_t bg=RGB(9,15,28), panel=RGB(19,29,47), white=RGB(235,243,250),
     dim=RGB(149,169,193), turquoise=RGB(48,221,183), orange=RGB(255,178,75),
     button=RGB(42,56,79), alert=RGB(255,107,117);
 static Timer timer = {.preset=300,.remaining=300*SECOND};
 static Stopwatch stopwatch;
+static Ranking ranking;
+static uint32_t stopwatch_id;
+static int show_ranking, ranking_error;
 static Metro metro = {.bpm=120,.meter=4,.beat=-1};
 static int muted, focus=0, sound_ok;
 static uint64_t last_tap, tap_sum, light_until, alarm_end, next_alarm;
 static int taps;
 static int16_t pcm[2*1920];
 
+static void load_ranking(void) {
+    ranking_init(&ranking);
+    FILE *f=fopen("ranking.dat","rb");
+    if(!f)return;
+    Ranking saved;
+    int ok=fread(&saved,1,sizeof(saved),f)==sizeof(saved)&&ranking_valid(&saved);
+    fclose(f);
+    if(ok)ranking=saved; else ranking_error=1;
+}
+static void save_ranking(void) {
+    FILE *f=fopen("ranking.tmp","wb");
+    if(!f){ranking_error=1;return;}
+    int ok=fwrite(&ranking,1,sizeof(ranking),f)==sizeof(ranking);
+    if(fclose(f)!=0)ok=0;
+    if(ok&&rename("ranking.tmp","ranking.dat")==0)ranking_error=0;
+    else ranking_error=1;
+}
+static void save_stopwatch(uint64_t now) {
+    if(!stopwatch_id)return;
+    RankEntry e={.id=stopwatch_id,.duration=stopwatch_elapsed(&stopwatch,now)};
+    if(wup_time_known()){
+        time_t wall=time(NULL);
+        struct tm *tm=localtime(&wall);
+        if(tm){
+            e.date=(uint32_t)(tm->tm_year+1900)*10000u+(uint32_t)(tm->tm_mon+1)*100u+(uint32_t)tm->tm_mday;
+            e.clock=(uint32_t)tm->tm_hour*10000u+(uint32_t)tm->tm_min*100u+(uint32_t)tm->tm_sec;
+        }
+    }
+    if(ranking_upsert(&ranking,e))save_ranking();
+}
+static void format_elapsed(char *out,unsigned n,uint64_t elapsed) {
+    unsigned secs=(unsigned)((elapsed/SECOND)%36000000ULL);
+    unsigned tenth=(unsigned)((elapsed/100000ULL)%10);
+    snprintf(out,n,"%02u:%02u:%02u.%u",secs/3600,(secs/60)%60,secs%60,tenth);
+}
 static void tone_click(int alarm) {
     if (!sound_ok || (muted && !alarm)) return;
     const int frames=alarm?1920:960, period=alarm?48:32;
@@ -63,8 +104,15 @@ static void apply(Action a,uint64_t now) {
         case M_TAP: tap(now); break;
         case M_START: metro_toggle(&metro,now); light_until=0; break;
         case M_MUTE: muted=!muted; break;
-        case S_START: stopwatch_toggle(&stopwatch,now); break;
-        case S_RESET: stopwatch_reset(&stopwatch); break;
+        case S_START:
+            if(!stopwatch_id)stopwatch_id=ranking_begin(&ranking);
+            stopwatch_toggle(&stopwatch,now);
+            if(!stopwatch.running)save_stopwatch(now);
+            break;
+        case S_RESET:
+            if(stopwatch.running)save_stopwatch(now);
+            stopwatch_reset(&stopwatch); stopwatch_id=0; break;
+        case S_TOP: show_ranking=1; break;
     }
 }
 static void text(const font_t *f,int cx,int y,const char *s,px_t c){gfx_text_c(f,cx,y,s,c);}
@@ -95,11 +143,7 @@ static void draw(uint64_t now) {
     if(fill>373)fill=373;
     if(fill>0)box(35,174,fill,7,3,turquoise);
     gfx_text(&font_label,35,313,"CRONOMETRO",turquoise);
-    text(&font_small,354,311,stopwatch.running?"EN MARCHA":"PAUSA",dim);
-    uint64_t elapsed=stopwatch_elapsed(&stopwatch,now);
-    unsigned secs=(unsigned)((elapsed/SECOND)%36000000ULL);
-    unsigned tenth=(unsigned)((elapsed/100000ULL)%10);
-    snprintf(buf,sizeof(buf),"%02u:%02u:%02u.%u",secs/3600,(secs/60)%60,secs%60,tenth);
+    format_elapsed(buf,sizeof(buf),stopwatch_elapsed(&stopwatch,now));
     text(&font_title,220,349,buf,white);
     snprintf(buf,sizeof(buf),"%d BPM",metro.bpm);
     text(&font_big,638,174,buf,white);
@@ -112,11 +156,12 @@ static void draw(uint64_t now) {
     text(&font_small,638,255,metro.playing?"EN MARCHA":"LISTO / PAUSA",dim);
     snprintf(meter,sizeof(meter),"%d / 4",metro.meter);
     const char *labels[]={"-1 min","+1 min","-15 s","+15 s",timer.running?"PAUSAR":"INICIAR","RESET",
-        "- BPM","+ BPM",meter,"TAP",metro.playing?"PARAR":"INICIAR",muted?"MUDO":"SON",stopwatch.running?"PAUSAR":"INICIAR","RESET"};
+        "- BPM","+ BPM",meter,"TAP",metro.playing?"PARAR":"INICIAR",muted?"MUDO":"SON",stopwatch.running?"PAUSAR":"INICIAR","RESET","TOP 10"};
     for(unsigned i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++){
         px_t col=button,ink=white;
         if(buttons[i].id==T_START||buttons[i].id==S_START){col=turquoise;ink=bg;}
         if(buttons[i].id==M_START){col=orange;ink=bg;}
+        if(buttons[i].id==S_TOP){col=RGB(32,78,79);ink=turquoise;}
         if((timer.running && i<4))ink=dim;
         draw_button(&buttons[i],labels[i],col,ink);
     }
@@ -124,8 +169,40 @@ static void draw(uint64_t now) {
     text(&font_small,427,466,sound_ok?"B Salir  |  Tres herramientas independientes  |  Pulsa izquierda otra vez para cronometro":"B Salir  |  Audio no disponible: indicador visual activo",dim);
     gfx_present_all();
 }
+static void draw_ranking(void) {
+    char value[64],stamp[64],position[8];
+    gfx_fill(0,0,GFX_W,GFX_H,bg);
+    gfx_text(&font_title,24,44,"TOP 10 CRONOMETRO",white);
+    Button back={720,14,114,42,S_TOP};
+    draw_button(&back,"VOLVER",button,white);
+    gfx_text(&font_small,42,76,"PUESTO",dim);
+    gfx_text(&font_small,178,76,"DURACION",dim);
+    gfx_text(&font_small,455,76,"FECHA Y HORA",dim);
+    for(unsigned i=0;i<RANK_LIMIT;i++){
+        int y=84+(int)i*34;
+        box(20,y,814,31,9,i==0&&ranking.count?RGB(28,66,63):panel);
+        snprintf(position,sizeof(position),"%02u",i+1);
+        text(&font_body,75,y+23,position,i==0&&ranking.count?turquoise:dim);
+        if(i<ranking.count){
+            const RankEntry *e=&ranking.entries[i];
+            format_elapsed(value,sizeof(value),e->duration);
+            gfx_text(&font_body,178,y+23,value,white);
+            if(e->date)snprintf(stamp,sizeof(stamp),"%02lu/%02lu/%04lu  %02lu:%02lu:%02lu",
+                (unsigned long)(e->date%100),(unsigned long)((e->date/100)%100),(unsigned long)(e->date/10000),
+                (unsigned long)(e->clock/10000),(unsigned long)((e->clock/100)%100),(unsigned long)(e->clock%100));
+            else snprintf(stamp,sizeof(stamp),"Fecha/hora no disponible");
+            gfx_text(&font_body,455,y+23,stamp,dim);
+        } else {
+            gfx_text(&font_body,178,y+23,"--:--:--.-",dim);
+        }
+    }
+    text(&font_small,427,447,ranking_error?"No se pudo guardar el ranking. Comprueba el almacenamiento.":"Los tiempos se guardan al pausar o reiniciar. Mayor duracion primero.",ranking_error?alert:dim);
+    text(&font_small,427,469,"B Volver  |  El temporizador y metronomo siguen funcionando",dim);
+    gfx_present_all();
+}
 int main(void) {
     wup_screen();
+    load_ranking();
     sound_ok=wup_audio_open()==0;
     Clock clock={.previous=wup_us()};
     unsigned prev=wup_buttons();
@@ -135,8 +212,11 @@ int main(void) {
         uint64_t now=clock_update(&clock,wup_us());
         unsigned held=wup_buttons(), press=held & ~prev;
         prev=held;
-        if(press & WUP_B)break;
         int dirty=0;
+        if(press & WUP_B){
+            if(show_ranking){show_ranking=0;dirty=1;}
+            else {if(stopwatch.running)save_stopwatch(now);break;}
+        } else if(!show_ranking){
         if(press & WUP_LEFT){focus=focus==0?2:0;dirty=1;}
         if(press & WUP_RIGHT){focus=1;dirty=1;}
         if(press & WUP_A){apply(focus==1?M_START:focus==2?S_START:T_START,now);dirty=1;}
@@ -148,9 +228,12 @@ int main(void) {
             if(press & WUP_L){apply(focus==1?M_MINUS:TS_MINUS,now);dirty=1;}
             if(press & WUP_R){apply(focus==1?M_PLUS:TS_PLUS,now);dirty=1;}
         }
+        }
         int touching=wup_touch(&tx,&ty);
         if(touching&&!touch_prev) {
-            for(unsigned i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++){
+            if(show_ranking){
+                if(tx>=720&&tx<834&&ty>=14&&ty<56){show_ranking=0;dirty=1;}
+            } else for(unsigned i=0;i<sizeof(buttons)/sizeof(buttons[0]);i++){
                 const Button *b=&buttons[i];
                 if(tx>=b->x && tx<b->x+b->w && ty>=b->y && ty<b->y+b->h){
                     apply(b->id,now);dirty=1;break;
@@ -164,7 +247,7 @@ int main(void) {
         if(alarm){tone_click(1);next_alarm=now+300000;}
         if(beat>=0){light_until=now+100000; if(!alarm)tone_click(0); dirty=1;}
         if(alarm_end && now>=alarm_end)alarm_end=0;
-        if(dirty||now>=next_draw){draw(now);next_draw=now+100000;}
+        if(dirty||now>=next_draw){if(show_ranking)draw_ranking();else draw(now);next_draw=now+100000;}
         wup_sleep(4);
     }
     if(sound_ok)wup_audio_close();

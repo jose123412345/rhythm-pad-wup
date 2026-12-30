@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../clock.h"
+#include "../ranking.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void){
@@ -32,5 +33,19 @@ int main(void){
     assert(stopwatch_elapsed(&s,21*SECOND)==11*SECOND);
     stopwatch_reset(&s);
     assert(!s.running && stopwatch_elapsed(&s,30*SECOND)==0);
-    puts("timer, stopwatch, wrap, bounds, beat precision: OK");
+    Ranking r; ranking_init(&r); assert(ranking_valid(&r));
+    uint32_t ids[12];
+    for(unsigned j=0;j<12;j++){
+        ids[j]=ranking_begin(&r);
+        assert(ranking_upsert(&r,(RankEntry){.id=ids[j],.duration=(j+1)*SECOND,.date=20261230,.clock=225301}));
+    }
+    assert(r.count==10&&ranking_valid(&r));
+    assert(r.entries[0].duration==12*SECOND&&r.entries[9].duration==3*SECOND);
+    assert(ranking_upsert(&r,(RankEntry){.id=ids[3],.duration=20*SECOND,.date=20261230,.clock=225900}));
+    assert(r.count==10&&r.entries[0].id==ids[3]&&r.entries[0].duration==20*SECOND);
+    assert(ranking_valid(&r));
+    uint32_t id=ranking_begin(&r);
+    assert(!ranking_upsert(&r,(RankEntry){.id=id,.duration=SECOND}));
+    assert(r.count==10&&ranking_valid(&r));
+    puts("timer, stopwatch, ranking, wrap, bounds, beat precision: OK");
 }
